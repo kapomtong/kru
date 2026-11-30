@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ครูลาวันนี้</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%232e7d32'/%3E%3Cpath d='M7 12.5l3.2 3.2L17 9' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#f6f8f6; --card:#ffffff; --line:#e3ebe4;
+    --green:#2e7d32; --green-d:#1b5e20;
+    --text:#1f2a21; --muted:#6a7a6d; --bad:#b23b2e; --bad-soft:#fdecea;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:"Noto Sans Thai",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.5}
+  main{max-width:960px;margin:0 auto;padding:36px 18px 56px}
+  h1{font-size:26px;font-weight:700;margin:0;color:var(--green-d)}
+  .date{margin:4px 0 0;color:var(--muted);font-size:14px}
+  .count{margin:22px 0 14px;font-size:15px;color:var(--muted)}
+  .count b{color:var(--green-d);font-size:20px;margin:0 2px}
+  .errbar{display:none;background:var(--bad-soft);color:var(--bad);border-radius:10px;padding:9px 13px;font-size:13px;margin-top:16px}
+  .errbar.show{display:block}
+  .cards{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+  .lcard{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--c,#6b7280);border-radius:12px;padding:14px 16px;min-width:0}
+  .lname{font-weight:700;font-size:16px;word-break:break-word}
+  .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:7px}
+  .badge{border-radius:999px;padding:2px 11px;font-weight:600;font-size:12.5px;white-space:nowrap}
+  .bdate{font-size:13px;color:var(--muted)}
+  .breason{margin:10px 0 0;font-size:14px;line-height:1.55;word-break:break-word}
+  .breason.none{color:var(--muted)}
+  .empty{padding:56px 20px;text-align:center;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:12px}
+  @media (max-width:640px){.cards{grid-template-columns:1fr}main{padding:24px 12px 40px}h1{font-size:22px}}
+</style>
+</head>
+<body>
+<main>
+  <h1>ครูลาวันนี้</h1>
+  <p class="date" id="serverDate">&nbsp;</p>
+  <div class="errbar" id="errBar"></div>
+  <p class="count" id="countLine">กำลังโหลด…</p>
+  <div class="cards" id="cardList"></div>
+  <div class="empty" id="emptyState" style="display:none">วันนี้ไม่มีครูลา</div>
+</main>
+
+<script>
+"use strict";
+(function(){
+  var CRED = { username: "0899581730", password: "0899581730" };
+  var API = "https://tpapp.takhli.ac.th/api";
+  var POLL_MS = 30000;
+  var state = { token:"", types:[], records:[] };
+
+  function $(id){ return document.getElementById(id); }
+  function esc(s){
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+      return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+    });
+  }
+
+  /* ---------- auth + API ---------- */
+  function login(){
+    return fetch(API + "/auth/login", {
+      method:"POST", credentials:"omit",
+      headers:{ "Content-Type":"application/json" },
+      body: JSON.stringify(CRED)
+    }).then(function(r){ return r.json(); })
+      .then(function(j){
+        if (!j || !j.success || !j.token) throw new Error((j && j.message) || "ล็อกอินอัตโนมัติไม่สำเร็จ");
+        state.token = j.token;
+      });
+  }
+  function api(path){
+    var headers = { "Content-Type":"application/json" };
+    if (state.token) headers.Authorization = "Bearer " + state.token;
+    return fetch(API + path, { headers: headers, credentials:"omit", cache:"no-store" })
+      .then(function(r){
+        if (r.status === 401){ var e = new Error("unauthorized"); e.code = 401; throw e; }
+        return r.json().catch(function(){ return { success:false, message:"อ่านข้อมูลจากเซิร์ฟเวอร์ไม่ได้" }; });
+      }).then(function(j){
+        if (!j || j.success === false) throw new Error((j && j.message) || "เกิดข้อผิดพลาด");
+        return j;
+      });
+  }
+  function apiAuto(path){
+    return (state.token ? Promise.resolve() : login())
+      .then(function(){ return api(path); })
+      .catch(function(e){
+        if (e && e.code === 401){ state.token = ""; return login().then(function(){ return api(path); }); }
+        throw e;
+      });
+  }
+
+  /* ---------- formatting ---------- */
+  var fmtDate = (function(){
+    var f = new Intl.DateTimeFormat("th-TH", { day:"numeric", month:"short", year:"numeric" });
+    return function(iso){
+      if (!iso) return "–";
+      var d = new Date(iso + "T00:00:00");
+      return isNaN(d.getTime()) ? iso : f.format(d);
+    };
+  })();
+  var fmtLong = (function(){
+    var f = new Intl.DateTimeFormat("th-TH", { weekday:"long", day:"numeric", month:"long", year:"numeric" });
+    return function(iso){
+      if (!iso) return "";
+      var d = new Date(iso + "T00:00:00");
+      return isNaN(d.getTime()) ? iso : f.format(d);
+    };
+  })();
+  function typeColor(rec){
+    if (rec.type_color) return rec.type_color;
+    var t = state.types.filter(function(x){ return x.slug === rec.type_slug; })[0];
+    return (t && t.color) || "#6b7280";
+  }
+  function rangeText(r){
+    if (!r.start_date) return "ไม่ระบุวันที่";
+    if (r.start_date === r.end_date || !r.end_date) return fmtDate(r.start_date);
+    return fmtDate(r.start_date) + " – " + fmtDate(r.end_date);
+  }
+
+  /* ---------- data ---------- */
+  function showErr(msg){ var b=$("errBar"); b.textContent=msg; b.classList.add("show"); }
+  function hideErr(){ var b=$("errBar"); b.textContent=""; b.classList.remove("show"); }
+
+  function loadTypes(){
+    return apiAuto("/leave/types").then(function(j){
+      state.types = (j.data || []).filter(function(t){ return t.is_active !== false; });
+    }).catch(function(){ /* ใช้สีสำรองถ้าโหลดประเภทไม่ได้ */ });
+  }
+  function loadToday(){
+    return apiAuto("/leave/today").then(function(j){
+      var d = j.data || {};
+      state.records = Array.isArray(d.leaves) ? d.leaves : [];
+      $("serverDate").textContent = fmtLong(d.date);
+      render();
+      hideErr();
+    }).catch(function(e){
+      showErr("โหลดข้อมูลไม่สำเร็จ: " + ((e && e.message) || "เชื่อมต่อไม่ได้") + " — จะลองใหม่อัตโนมัติ");
+      if (!state.records.length) $("countLine").textContent = "";
+    });
+  }
+  function loadCycle(){ return loadTypes().then(loadToday); }
+
+  /* ---------- render ---------- */
+  function render(){
+    var list = state.records;
+    $("emptyState").style.display = list.length ? "none" : "block";
+    $("countLine").innerHTML = list.length ? "ครูลาทั้งหมด <b>" + list.length + "</b> คน" : "";
+    $("cardList").innerHTML = list.map(function(r){
+      var col = typeColor(r);
+      var reason = (r.reason || "").trim();
+      return '<article class="lcard" style="--c:' + esc(col) + '">' +
+        '<div class="lname">' + esc(r.teacher_name) + '</div>' +
+        '<div class="row">' +
+          '<span class="badge" style="background:' + esc(col) + '1a;color:' + esc(col) + '">' + esc(r.type_name || "ลา") + '</span>' +
+          '<span class="bdate">' + esc(rangeText(r)) + '</span>' +
+        '</div>' +
+        (reason ? '<p class="breason">' + esc(reason) + '</p>'
+                : '<p class="breason none">ไม่ระบุเหตุผล</p>') +
+      '</article>';
+    }).join("");
+  }
+
+  loadCycle();
+  setInterval(loadCycle, POLL_MS);
+})();
+</script>
+</body>
+</html>
